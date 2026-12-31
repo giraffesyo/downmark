@@ -73,31 +73,48 @@ func (converter) Convert(ctx context.Context, input io.ReadSeeker, info downmark
 	return &downmark.Result{Markdown: b.String()}, nil
 }
 
-// sniffDelimiter picks the delimiter that yields the most columns with a
-// consistent count across the first rows of the sample. Comma wins ties.
+// sniffDelimiter prefers the widest consistent multi-column parse. If there
+// is none, it favors the delimiter with the most records matching the header
+// width, provided those records make up a majority of the sample. Comma wins
+// ties and is the default.
 func sniffDelimiter(sample string) rune {
 	const maxRows = 10
 	best, bestCols := ',', 1
+	fallback, fallbackMatches := ',', 0
 	for _, cand := range []rune{',', ';', '\t', '|'} {
 		r := stdcsv.NewReader(strings.NewReader(sample))
 		r.Comma = cand
-		r.FieldsPerRecord = 0 // require consistency
+		r.FieldsPerRecord = -1
 		r.LazyQuotes = true
-		cols, rows := 0, 0
+		header, err := r.Read()
+		cols := len(header)
+		if err != nil || cols < 2 {
+			continue
+		}
+		rows, matches := 1, 1
 		for rows < maxRows {
 			rec, err := r.Read()
 			if err != nil {
-				if rows == 0 || err != io.EOF {
-					rows = 0
+				if err != io.EOF {
+					matches = 0
 				}
 				break
 			}
-			cols = len(rec)
 			rows++
+			if len(rec) == cols {
+				matches++
+			}
 		}
-		if rows > 0 && cols > bestCols {
-			best, bestCols = cand, cols
+		if matches == rows {
+			if cols > bestCols {
+				best, bestCols = cand, cols
+			}
+		} else if matches > rows/2 && matches > fallbackMatches {
+			fallback, fallbackMatches = cand, matches
 		}
 	}
-	return best
+	if bestCols > 1 {
+		return best
+	}
+	return fallback
 }
